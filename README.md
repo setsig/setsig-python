@@ -12,7 +12,7 @@ Zero external dependencies! Built natively using the Python standard library (`u
 ## Installation
 
 ```bash
-pip install setsig
+pip install setsig-sdk
 ```
 
 Requirements: Python 3.10 or newer.
