@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "setsig"
-version = "0.8.0"
-description = "Official Python SDK for setsig.com — Physical Presence & Verification Infrastructure-as-a-Service"
+version = "1.0.0"
+description = "Official Python SDK for setsig.com, Proof of Physical Presence and Verification Infrastructure"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
@@ -13,7 +13,7 @@ authors = [
     { name = "setsig Developer Relations", email = "dev@setsig.com" }
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
