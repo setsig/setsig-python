@@ -3,7 +3,7 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "setsig"
+name = "setsig-sdk"
 version = "1.0.0"
 description = "Official Python SDK for setsig.com, Proof of Physical Presence and Verification Infrastructure"
 readme = "README.md"
