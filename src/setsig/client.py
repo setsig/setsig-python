@@ -38,7 +38,7 @@ from .webhooks import Webhooks
 DEFAULT_BASE_URL = "https://api.setsig.com"
 DEFAULT_TIMEOUT = 15.0
 DEFAULT_MAX_RETRIES = 3
-SDK_VERSION = "0.8.0"
+SDK_VERSION = "1.0.1"
 
 
 class _HTTPClient:
@@ -99,7 +99,7 @@ class _HTTPClient:
                     pass
 
                 err_msg = err_dict.get("message") or err_dict.get("error") or exc.reason
-                code = err_dict.get("code")
+                code = err_dict.get("error_code") or err_dict.get("code")
                 status = exc.code
 
                 if status == 429:
@@ -127,6 +127,10 @@ class _HTTPClient:
                     )
                     continue
 
+                if code == "ERR_GEOFENCE_OUT_OF_BOUNDS":
+                    raise GeofenceOutOfBoundsError(message=err_msg, status_code=status, code=code, body=err_dict)
+                if code == "ERR_REPLAY_DETECTED":
+                    raise ReplayAttackError(message=err_msg, status_code=status, code=code, body=err_dict)
                 if code == "ERR_PAYWALL_BLOCKED":
                     raise PaywallBlockedError(message=err_msg, status_code=status, code=code, body=err_dict)
                 if code == "ERR_CROSS_BORDER_CREDIT_REQUIRED":
@@ -200,14 +204,17 @@ class TokensResource:
         ttl: int = 60,
         format: Union[TokenFormat, str] = TokenFormat.RAW,
         metadata: Optional[Dict[str, str]] = None,
+        bind_to_client_token: Optional[str] = None,
         idempotency_key: Optional[str] = None,
     ) -> GenerateTokenResponse:
         fmt_val = format.value if isinstance(format, TokenFormat) else format
         payload: Dict[str, Any] = {
             "venue_id": venue_id,
-            "ttl": ttl,
+            "ttl_seconds": ttl,
             "format": fmt_val,
         }
+        if bind_to_client_token:
+            payload["bind_to_client_token"] = bind_to_client_token
         if metadata:
             payload["metadata"] = metadata
 
@@ -218,12 +225,14 @@ class TokensResource:
             idempotency_key=idempotency_key,
         )
         data = res.get("data", res)
+        token_id = data.get("token_id", "")
+        qr_payload = data.get("qr_payload") or data.get("payload") or ""
         return GenerateTokenResponse(
-            token_id=data["token_id"],
-            venue_id=data["venue_id"],
-            dynamic_code=data["dynamic_code"],
-            expires_at=data["expires_at"],
-            payload=data["payload"],
+            token_id=token_id,
+            venue_id=data.get("venue_id", venue_id),
+            dynamic_code=data.get("dynamic_code", token_id[:12]),
+            expires_at=str(data.get("expires_at", "")),
+            payload=qr_payload,
             qr_data_url=data.get("qr_data_url"),
             qr_svg=data.get("qr_svg"),
         )
@@ -243,31 +252,53 @@ class SessionsResource:
         latitude: float,
         longitude: float,
         accuracy: float,
+        qr_payload: Optional[str] = None,
+        user_ref: str = "",
+        user_identity_hash: str = "",
         altitude: Optional[float] = None,
         speed: Optional[float] = None,
         heading: Optional[float] = None,
+        attestation_platform: str = "web_none",
         attestation_token: Optional[str] = None,
+        visual_proof: Optional[VisualProofPayload] = None,
         visual_proof_token: Optional[str] = None,
         client_ip: Optional[str] = None,
         idempotency_key: Optional[str] = None,
     ) -> VerifySessionResponse:
-        payload: Dict[str, Any] = {
-            "venue_id": venue_id,
-            "token_id": token_id,
-            "client_token": client_token,
+        telemetry: Dict[str, Any] = {
             "latitude": latitude,
             "longitude": longitude,
-            "accuracy": accuracy,
+            "accuracy_meters": accuracy,
         }
         if altitude is not None:
-            payload["altitude"] = altitude
+            telemetry["altitude_meters"] = altitude
         if speed is not None:
-            payload["speed"] = speed
+            telemetry["speed"] = speed
         if heading is not None:
-            payload["heading"] = heading
+            telemetry["heading"] = heading
+
+        payload: Dict[str, Any] = {
+            "qr_payload": qr_payload or token_id,
+            "client_binding": {
+                "client_token": client_token,
+                "user_ref": user_ref,
+                "user_identity_hash": user_identity_hash,
+            },
+            "telemetry": telemetry,
+        }
         if attestation_token is not None:
-            payload["attestation_token"] = attestation_token
-        if visual_proof_token is not None:
+            payload["attestation"] = {
+                "platform": attestation_platform,
+                "token": attestation_token,
+            }
+        if visual_proof is not None:
+            payload["visual_proof"] = {
+                "image_hash_sha256": visual_proof.image_hash_sha256,
+                "storage_key": visual_proof.storage_key,
+                "captured_at": visual_proof.captured_at,
+                "liveness_score": visual_proof.liveness_score or 0.0,
+            }
+        elif visual_proof_token is not None:
             payload["visual_proof_token"] = visual_proof_token
         if client_ip is not None:
             payload["client_ip"] = client_ip
@@ -279,12 +310,14 @@ class SessionsResource:
             idempotency_key=idempotency_key,
         )
         data = res.get("data", res)
+        verification = data.get("verification") or {}
+        proof = data.get("proof") or {}
 
-        visual_proof = None
+        visual_proof_summary = None
         if data.get("visual_proof"):
             vp = data["visual_proof"]
-            visual_proof = VisualProofSummary(
-                status=vp.get("status", "UNKNOWN"),
+            visual_proof_summary = VisualProofSummary(
+                status=vp.get("status", "VERIFIED" if vp.get("verified") else "UNKNOWN"),
                 liveness_score=vp.get("liveness_score", 0.0),
                 visual_tamper_score=vp.get("visual_tamper_score", 0.0),
                 captured_at=vp.get("captured_at", ""),
@@ -293,14 +326,14 @@ class SessionsResource:
             )
 
         return VerifySessionResponse(
-            session_id=data["session_id"],
-            tenant_id=data["tenant_id"],
-            venue_id=data["venue_id"],
-            status=data["status"],
-            verified_at=data["verified_at"],
-            distance_meters=data["distance_meters"],
-            risk_score=data["risk_score"],
-            visual_proof=visual_proof,
+            session_id=data.get("session_id", ""),
+            tenant_id=data.get("tenant_id", ""),
+            venue_id=data.get("venue_id", venue_id),
+            status=data.get("status", ""),
+            verified_at=data.get("verified_at") or proof.get("ntp_timestamp", ""),
+            distance_meters=data.get("distance_meters", verification.get("distance_meters", 0.0)),
+            risk_score=data.get("risk_score", 0.0),
+            visual_proof=visual_proof_summary,
             claim_tokens=data.get("claim_tokens", []),
         )
 
@@ -496,10 +529,10 @@ class BillingResource:
         res = self._http.request("GET", "/v1/billing/balance")
         data = res.get("data", res)
         return BillingBalance(
-            balance_credits=data["balance_credits"],
-            currency=data["currency"],
-            tier=data["tier"],
-            auto_topup=data["auto_topup"],
+            balance_credits=data.get("balance_credits", int(data.get("prepaid_balance", 0))),
+            currency=data.get("currency", "USD"),
+            tier=data.get("tier", data.get("billing_zone_id", "")),
+            auto_topup=data.get("auto_topup", data.get("auto_recharge_enabled", False)),
         )
 
     def estimate_cost(
